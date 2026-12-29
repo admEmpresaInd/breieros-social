@@ -1,0 +1,78 @@
+{
+  "_schema_version": 1,
+  "_nota": "Substitua os placeholders pelos IDs das suas contas. Nunca coloque tokens neste arquivo.",
+  "defaults": {
+    "graph_version": "v21.0",
+    "youtube_privacy": "public",
+    "escalation": {
+      "mode": "bot",
+      "endpoint": null
+    }
+  },
+  "avatars": {
+    "meu-perfil": {
+      "name": "Meu Perfil",
+      "code": "MEU",
+      "language": "pt-BR",
+      "market": "BR",
+      "enabled": true,
+      "facebook": {
+        "page_id": "ID_DA_SUA_PAGINA",
+        "page_name": "Minha Página",
+        "publish_as": "reel"
+      },
+      "instagram": {
+        "ig_user_id": "ID_DA_SUA_CONTA_INSTAGRAM",
+        "username": "meu_perfil"
+      },
+      "youtube": {
+        "channel_id": "ID_DO_SEU_CANAL",
+        "channel_title": "Meu Canal",
+        "default_tags": [
+          "Shorts"
+        ],
+        "made_for_kids": false
+      },
+      "pilots": {
+        "PILOTO-01": {
+          "video_path": "./videos/meu-video.mp4",
+          "title": "Meu primeiro vídeo #Shorts",
+          "description": "Comente GUIA para receber o material. #Shorts",
+          "keyword": "GUIA"
+        }
+      },
+      "auto_reply": {
+        "enabled": false,
+        "comment_rules": [
+          {
+            "id": "guia",
+            "match": "word",
+            "keywords": [
+              "GUIA",
+              "material"
+            ],
+            "reply_comment": "Obrigado pelo interesse! Veja sua mensagem privada.",
+            "yt_reply_comment": "Obrigado pelo interesse! O material está no meu perfil.",
+            "send_dm": true,
+            "dm_text": "Olá! Aqui está o seu guia: https://example.com/guia"
+          }
+        ],
+        "dm_rules": [
+          {
+            "id": "guia-dm",
+            "match": "word",
+            "keywords": [
+              "GUIA"
+            ],
+            "reply_dm": "Olá! Aqui está o seu guia: https://example.com/guia"
+          }
+        ],
+        "fallback": "escalate_to_bot"
+      },
+      "escalation": {
+        "endpoint": null,
+        "_nota": "Informe uma URL HTTP(S), como http://127.0.0.1:4000/escalations, para encaminhar itens sem resposta. null herda defaults.escalation.endpoint."
+      }
+    }
+  }
+}

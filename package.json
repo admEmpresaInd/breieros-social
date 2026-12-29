@@ -1,0 +1,17 @@
+{
+  "name": "breieros-social",
+  "version": "0.2.0",
+  "private": true,
+  "type": "module",
+  "description": "Publicador próprio e worker de comentários/DMs para Facebook, Instagram e YouTube em Node.js sem dependências",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "cli": "node src/cli.js",
+    "serve": "node src/server.js",
+    "test": "node --test tests/engine.test.mjs",
+    "check": "node --check src/cli.js && node --check src/server.js && node --check src/meta_client.js && node --check src/youtube_client.js && node --check src/publisher.js && node --check src/config.js && node --check src/history.js && node --check src/env.js && node --test tests/engine.test.mjs && node --check src/worker.js"
+  },
+  "license": "MIT"
+}

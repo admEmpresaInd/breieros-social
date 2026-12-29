@@ -1,0 +1,18 @@
+# Segredos e dados locais — nunca versionar
+.env
+.env.*
+!.env.example
+accounts.json
+credentials/
+tokens/
+state/
+*.log
+node_modules/
+
+# Outros arquivos sensíveis e registros
+history.jsonl
+*.jsonl
+client_secret*.json
+*token*.json
+*.youtube.json
+.DS_Store
