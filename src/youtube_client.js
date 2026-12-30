@@ -25,7 +25,7 @@ export class YouTubeApiError extends Error {
 
 function readClientSecrets(file = googleClientSecretsPath()) {
   if (!fs.existsSync(file)) {
-    throw new YouTubeApiError(`JSON do cliente OAuth não encontrado em ${file}. Defina GOOGLE_CLIENT_SECRET_PATH.`);
+    throw new YouTubeApiError(`JSON do cliente OAuth não encontrado em ${file}. Defina GOOGLE_CLIENT_SECRETS_PATH.`);
   }
   const json = JSON.parse(fs.readFileSync(file, "utf8"));
   const c = json.installed || json.web;
@@ -54,6 +54,25 @@ function openBrowser(url) {
     else if (process.platform === "darwin") spawn("open", [url], { detached: true, stdio: "ignore" }).unref();
     else spawn("xdg-open", [url], { detached: true, stdio: "ignore" }).unref();
   } catch { /* o usuário pode abrir o link manualmente */ }
+}
+
+/**
+ * Monta o corpo de metadata do videos.insert (função pura, sem rede).
+ * - publishAt (ISO-8601 UTC, ex.: 2027-01-01T16:00:00Z): exige status.privacyStatus = "private" (regra da YouTube Data API v3).
+ * - containsSyntheticMedia=true: declara conteúdo alterado/sintético (rótulo de IA).
+ */
+export function buildYouTubeVideoMetadata({ title, description = "", tags = [], privacy = "public", madeForKids = false, categoryId = "22", publishAt, containsSyntheticMedia = false } = {}) {
+  if (!["public", "unlisted", "private"].includes(privacy)) throw new YouTubeApiError(`privacy inválido: ${privacy}`);
+  const status = {
+    privacyStatus: publishAt ? "private" : privacy,
+    selfDeclaredMadeForKids: Boolean(madeForKids),
+  };
+  if (publishAt) status.publishAt = publishAt;
+  if (containsSyntheticMedia === true) status.containsSyntheticMedia = true;
+  return {
+    snippet: { title, description, tags, categoryId },
+    status,
+  };
 }
 
 export class YouTubeClient {
@@ -189,7 +208,7 @@ export class YouTubeClient {
   /**
    * Publica um Short (upload retomável: inicia sessão, depois envia o binário com PUT).
    */
-  async publishYouTubeShort(slug, videoPath, title, description = "", tags = [], privacy = "public", { madeForKids = false, categoryId = "22" } = {}) {
+  async publishYouTubeShort(slug, videoPath, title, description = "", tags = [], privacy = "public", { madeForKids = false, categoryId = "22", publishAt, containsSyntheticMedia = false } = {}) {
     if (!fs.existsSync(videoPath)) throw new YouTubeApiError(`Vídeo não encontrado: ${videoPath}`);
     const size = fs.statSync(videoPath).size;
     if (!["public", "unlisted", "private"].includes(privacy)) throw new YouTubeApiError(`privacy inválido: ${privacy}`);
@@ -199,10 +218,7 @@ export class YouTubeClient {
     if (!hasShorts) finalDesc = (finalDesc ? finalDesc + "\n\n" : "") + "#Shorts";
     const tagSet = [...new Set([...(tags || []), "Shorts"])];
 
-    const metadata = {
-      snippet: { title: finalTitle, description: finalDesc, tags: tagSet, categoryId },
-      status: { privacyStatus: privacy, selfDeclaredMadeForKids: Boolean(madeForKids) },
-    };
+    const metadata = buildYouTubeVideoMetadata({ title: finalTitle, description: finalDesc, tags: tagSet, privacy, madeForKids, categoryId, publishAt, containsSyntheticMedia });
 
     // 1) iniciar sessão retomável
     const init = await this._api(slug, "POST", "https://www.googleapis.com/upload/youtube/v3/videos?uploadType=resumable&part=snippet,status", {
@@ -236,7 +252,10 @@ export class YouTubeClient {
           avatar: slug,
           video_id: json.id,
           title: json.snippet?.title ?? finalTitle,
-          privacy: json.status?.privacyStatus ?? privacy,
+          privacy: json.status?.privacyStatus ?? metadata.status.privacyStatus,
+          ...(publishAt ? { scheduled_publish_at: publishAt, publish_at: json.status?.publishAt ?? publishAt } : {}),
+          contains_synthetic_media: containsSyntheticMedia === true,
+          made_for_kids: Boolean(madeForKids),
           channel_id: json.snippet?.channelId ?? null,
           file: path.basename(videoPath),
           bytes: size,

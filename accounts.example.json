@@ -72,6 +72,19 @@
       "escalation": {
         "endpoint": null,
         "_nota": "Informe uma URL HTTP(S), como http://127.0.0.1:4000/escalations, para encaminhar itens sem resposta. null herda defaults.escalation.endpoint."
+      },
+      "tiktok": {
+        "privacy_level": null
+      },
+      "linkedin": {
+        "author_urn": null,
+        "post_urns": []
+      },
+      "x": {
+        "user_id": null
+      },
+      "threads": {
+        "user_id": null
       }
     }
   }

@@ -16,6 +16,25 @@ export class MetaApiError extends Error {
   }
 }
 
+/**
+ * Monta os parâmetros do passo finish de POST /{page_id}/video_reels (função pura, sem rede).
+ * - scheduledPublishTime (unix em segundos) => video_state=SCHEDULED + scheduled_publish_time
+ * - aiGenerated=true => is_ai_generated=true (parâmetro oficial da Meta para Reels, fase finish)
+ */
+export function buildFacebookReelFinishParams({ videoId, description, title, videoState = "PUBLISHED", scheduledPublishTime, aiGenerated = false } = {}) {
+  const scheduled = scheduledPublishTime !== undefined && scheduledPublishTime !== null && scheduledPublishTime !== "";
+  const params = {
+    upload_phase: "finish",
+    video_id: videoId,
+    video_state: scheduled ? "SCHEDULED" : videoState,
+    scheduled_publish_time: scheduled ? Number(scheduledPublishTime) : undefined,
+    description,
+    title,
+  };
+  if (aiGenerated === true) params.is_ai_generated = true;
+  return params;
+}
+
 export class MetaClient {
   /**
    * @param {object} opts
@@ -110,7 +129,7 @@ export class MetaClient {
    * 2) POST rupload.facebook.com/video-upload/{ver}/{video_id} (binário)
    * 3) POST /{page_id}/video_reels upload_phase=finish & video_state=PUBLISHED
    */
-  async publishFacebookReel(pageId, videoPath, description = "", { title, videoState = "PUBLISHED", scheduledPublishTime } = {}) {
+  async publishFacebookReel(pageId, videoPath, description = "", { title, videoState = "PUBLISHED", scheduledPublishTime, aiGenerated = false } = {}) {
     if (!pageId) throw new MetaApiError("page_id não informado (configure facebook.page_id em accounts.json).");
     if (!fs.existsSync(videoPath)) throw new MetaApiError(`Vídeo não encontrado: ${videoPath}`);
     const size = fs.statSync(videoPath).size;
@@ -141,15 +160,9 @@ export class MetaClient {
     if (up && up.success === false) throw new MetaApiError("Upload do Reel recusado pela Meta.", { step: "reels upload" });
 
     // 3) finish
+    const finishParams = buildFacebookReelFinishParams({ videoId, description, title, videoState, scheduledPublishTime, aiGenerated });
     const finish = await this.graph("POST", `/${pageId}/video_reels`, {
-      params: {
-        upload_phase: "finish",
-        video_id: videoId,
-        video_state: scheduledPublishTime ? "SCHEDULED" : videoState,
-        scheduled_publish_time: scheduledPublishTime,
-        description,
-        title,
-      },
+      params: finishParams,
       token: pageToken,
       step: "reels finish",
     });
@@ -159,6 +172,8 @@ export class MetaClient {
       video_id: String(videoId),
       success: finish.success !== false,
       state: scheduledPublishTime ? "SCHEDULED" : videoState,
+      ...(scheduledPublishTime ? { scheduled_publish_time: Number(scheduledPublishTime) } : {}),
+      ai_generated: aiGenerated === true,
       file: path.basename(videoPath),
       bytes: size,
       url: `https://www.facebook.com/reel/${videoId}`,
@@ -242,5 +257,59 @@ export class MetaClient {
       token: pageToken,
       step: "private reply",
     });
+  }
+
+  // ---------- Feed da Página: vídeo, foto e texto/link ----------
+
+  async _multipart(pageId, edge, fields, filePath, step) {
+    const pageToken = await this.getPageToken(pageId);
+    const form = new FormData();
+    for (const [k, v] of Object.entries(fields)) if (v !== undefined && v !== null) form.append(k, String(v));
+    if (filePath) {
+      if (!fs.existsSync(filePath)) throw new MetaApiError(`Arquivo não encontrado: ${filePath}`);
+      form.append("source", new Blob([fs.readFileSync(filePath)]), path.basename(filePath));
+    }
+    const res = await this.fetch(`${this.graphBase}/${pageId}/${edge}`, { method: "POST", headers: { Authorization: `Bearer ${pageToken}` }, body: form });
+    return this._parse(res, step);
+  }
+
+  /** Publica um vídeo no Feed da Página: POST /{page-id}/videos (upload multipart do arquivo local). */
+  async publishFacebookFeedVideo(pageId, videoPath, description = "", { title, scheduledPublishTime } = {}) {
+    if (!pageId) throw new MetaApiError("page_id não informado (configure facebook.page_id em accounts.json).");
+    if (!videoPath || !fs.existsSync(videoPath)) throw new MetaApiError(`Vídeo não encontrado: ${videoPath}`);
+    const json = await this._multipart(pageId, "videos", {
+      description,
+      title,
+      published: scheduledPublishTime ? "false" : "true",
+      scheduled_publish_time: scheduledPublishTime,
+    }, videoPath, "feed video");
+    return { platform: "facebook", kind: "feed_video", page_id: String(pageId), video_id: String(json.id), file: path.basename(videoPath), url: `https://www.facebook.com/${pageId}/videos/${json.id}` };
+  }
+
+  /** Publica uma foto no Feed: POST /{page-id}/photos (arquivo local ou URL pública). */
+  async publishFacebookPhoto(pageId, { photoPath, photoUrl, caption = "", scheduledPublishTime } = {}) {
+    if (!pageId) throw new MetaApiError("page_id não informado (configure facebook.page_id em accounts.json).");
+    if (!photoPath && !photoUrl) throw new MetaApiError("Foto não informada (use --video <imagem> ou --media-url <url>).");
+    let json;
+    if (photoPath) {
+      json = await this._multipart(pageId, "photos", { caption, published: scheduledPublishTime ? "false" : "true", scheduled_publish_time: scheduledPublishTime }, photoPath, "feed photo");
+    } else {
+      const pageToken = await this.getPageToken(pageId);
+      json = await this.graph("POST", `/${pageId}/photos`, { params: { url: photoUrl, caption, published: scheduledPublishTime ? "false" : "true", scheduled_publish_time: scheduledPublishTime }, token: pageToken, step: "feed photo url" });
+    }
+    const id = json.post_id || json.id;
+    return { platform: "facebook", kind: "photo", page_id: String(pageId), photo_id: String(json.id), post_id: json.post_id ? String(json.post_id) : null, url: `https://www.facebook.com/${id}` };
+  }
+
+  /** Publica texto (e link opcional) no Feed: POST /{page-id}/feed. */
+  async publishFacebookFeedPost(pageId, message = "", { link, scheduledPublishTime } = {}) {
+    if (!pageId) throw new MetaApiError("page_id não informado (configure facebook.page_id em accounts.json).");
+    if (!message && !link) throw new MetaApiError("Post de texto precisa de --description/--title ou --link.");
+    const pageToken = await this.getPageToken(pageId);
+    const json = await this.graph("POST", `/${pageId}/feed`, {
+      params: { message, link, published: scheduledPublishTime ? "false" : "true", scheduled_publish_time: scheduledPublishTime },
+      token: pageToken, step: "feed post",
+    });
+    return { platform: "facebook", kind: "text", page_id: String(pageId), post_id: String(json.id), url: `https://www.facebook.com/${json.id}` };
   }
 }

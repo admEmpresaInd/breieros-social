@@ -12,6 +12,7 @@ import { MetaClient } from "./meta_client.js";
 import { publish } from "./publisher.js";
 import { redact } from "./env.js";
 import { readEscalations, replyCommentManual, sendDmManual, runWorkerOnce } from "./worker.js";
+import { handleOnboard, onboardingStatus, listOnboardings } from "./onboarding.js";
 
 function send(res, status, obj) {
   const body = redact(JSON.stringify(obj, null, 2));
@@ -79,6 +80,18 @@ export function createServer(deps = {}) {
         const body = await readBody(req);
         const r = await runWorkerOnce({ dryRun: body.dry_run !== false, avatar: body.avatar, ...deps });
         return send(res, r.ok ? 200 : 502, r);
+      }
+      if (req.method === "POST" && url.pathname === "/onboard") {
+        const body = await readBody(req);
+        const r = handleOnboard(body);
+        return send(res, r.ok ? 200 : 400, r);
+      }
+      if (req.method === "GET" && url.pathname === "/onboard") {
+        return send(res, 200, { ok: true, onboardings: listOnboardings() });
+      }
+      if (req.method === "GET" && url.pathname.startsWith("/onboard/")) {
+        const slug = decodeURIComponent(url.pathname.slice("/onboard/".length));
+        try { return send(res, 200, onboardingStatus(slug)); } catch (e) { return send(res, 404, { ok: false, error: redact(e?.message || String(e)) }); }
       }
       if (req.method === "POST" && url.pathname === "/publish") {
         const body = await readBody(req);

@@ -8,6 +8,11 @@ import { MODULE_ROOT, redact } from "./env.js";
 import { loadAccounts } from "./config.js";
 import { MetaClient } from "./meta_client.js";
 import { YouTubeClient } from "./youtube_client.js";
+import { runExtraNetworks, EXTRA_BUCKETS } from "./worker_networks.js";
+import { InstagramClient } from "./instagram_client.js";
+import { LinkedInClient } from "./linkedin_client.js";
+import { XClient } from "./x_client.js";
+import { ThreadsClient } from "./threads_client.js";
 
 export function stateDir() {
   return process.env.BREIEROS_SOCIAL_STATE_DIR || path.join(MODULE_ROOT, "state");
@@ -15,7 +20,7 @@ export function stateDir() {
 export function processedPath() { return path.join(stateDir(), "processed.json"); }
 export function escalationsPath() { return path.join(stateDir(), "escalations.jsonl"); }
 
-const EMPTY_PROCESSED = () => ({ version: 1, facebook_comments: {}, facebook_messages: {}, youtube_comments: {} });
+const EMPTY_PROCESSED = () => ({ version: 1, facebook_comments: {}, facebook_messages: {}, youtube_comments: {}, ...Object.fromEntries(EXTRA_BUCKETS.map((b) => [b, {}])) });
 
 export function loadProcessed(file = processedPath()) {
   const base = EMPTY_PROCESSED();
@@ -23,6 +28,9 @@ export function loadProcessed(file = processedPath()) {
   try {
     const data = JSON.parse(fs.readFileSync(file, "utf8").replace(/^\uFEFF/, ""));
     for (const k of Object.keys(base)) if (k !== "version" && data[k] && typeof data[k] === "object") base[k] = data[k];
+    // Preserva buckets de outras redes (Instagram, LinkedIn, X, Threads) já gravados.
+    for (const [k, v] of Object.entries(data)) if (k !== "version" && !(k in base) && v && typeof v === "object") base[k] = v;
+    for (const b of EXTRA_BUCKETS) if (!base[b]) base[b] = {};
     return base;
   } catch {
     // Arquivo corrompido: preserva uma cópia e recomeça (pior caso: reprocessa; nunca perde o original).
@@ -124,7 +132,7 @@ function errMsg(e) { return redact(e?.message || String(e)); }
  * @param {boolean} [opts.dryRun] só lê; não responde e não grava estado
  * @param {string} [opts.avatar] limita a um avatar
  */
-export async function runWorkerOnce({ dryRun = false, avatar, meta, youtube, accounts, fetchImpl, log = () => {} } = {}) {
+export async function runWorkerOnce({ dryRun = false, avatar, meta, youtube, accounts, fetchImpl, log = () => {}, instagram, linkedin, x, threads } = {}) {
   const data = accounts || loadAccounts();
   meta = meta || new MetaClient();
   youtube = youtube || new YouTubeClient();
@@ -200,7 +208,7 @@ export async function runWorkerOnce({ dryRun = false, avatar, meta, youtube, acc
             const json = await meta.graph("GET", `/${objectId}/comments`, { params: { fields: "id,from,message,created_time", limit: 25 }, token, step: "object comments" });
             comments = json.data || [];
           } catch (e) {
-            // Posts comuns (nao-video) exigem pages_read_user_content.
+            // Posts comuns (nao-video) exigem pages_read_user_content, que o token atual nao tem.
             // Os Reels (onde ficam os comentarios dos pilotos) sao lidos normalmente: vira aviso, nao erro.
             if (!reelIds.has(objectId) && (e?.code === 10 || /pages_read_user_content/.test(e?.message || ""))) {
               rep.facebook.warnings = rep.facebook.warnings || [];
@@ -309,6 +317,15 @@ export async function runWorkerOnce({ dryRun = false, avatar, meta, youtube, acc
         }
       }
 
+      // ---------------- Redes adicionais (Instagram, LinkedIn, X, Threads) ----------------
+      try {
+        const extra = await runExtraNetworks(slug, av, { processed, mark, escalate, findRule, summary, dryRun, errMsg, clients: { meta, instagram, linkedin, x, threads } });
+        Object.assign(rep, extra);
+      } catch (e) {
+        rep.extra_networks = { errors: [errMsg(e)] };
+        summary.totals.errors++;
+      }
+
       // ---------------- YouTube ----------------
       const channelId = av.youtube?.channel_id ? String(av.youtube.channel_id) : null;
       if (channelId) {
@@ -360,7 +377,8 @@ export async function runWorkerOnce({ dryRun = false, avatar, meta, youtube, acc
 }
 
 /** Responde manualmente um comentário (usado pelos bots via CLI/HTTP) e marca a escalação como respondida. */
-export async function replyCommentManual({ avatar, platform, id, text }, { meta, youtube } = {}) {
+export async function replyCommentManual({ avatar, platform, id, text, post_urn }, deps = {}) {
+  const { meta, youtube } = deps;
   if (!avatar || !platform || !id || !text) throw new Error("Informe avatar, platform (facebook|youtube), id e text.");
   const av = loadAccounts().avatars[avatar];
   if (!av) throw new Error(`Avatar "${avatar}" não está em accounts.json.`);
@@ -370,8 +388,17 @@ export async function replyCommentManual({ avatar, platform, id, text }, { meta,
     result = await (meta || new MetaClient()).replyComment(String(av.facebook.page_id), String(id), text);
   } else if (platform === "youtube") {
     result = await (youtube || new YouTubeClient()).replyYouTubeComment(avatar, String(id), text);
-  } else throw new Error(`platform inválida: ${platform} (use facebook ou youtube)`);
-  const bucket = platform === "facebook" ? "facebook_comments" : "youtube_comments";
+  } else if (platform === "instagram") {
+    result = await (deps.instagram || new InstagramClient({ meta: meta || new MetaClient(), pageId: av.facebook?.page_id || null })).replyComment(String(id), text);
+  } else if (platform === "threads") {
+    result = await (deps.threads || new ThreadsClient()).replyToThread(avatar, String(id), text, { userId: av.threads?.user_id });
+  } else if (platform === "x") {
+    result = await (deps.x || new XClient()).replyToPost(avatar, String(id), text);
+  } else if (platform === "linkedin") {
+    if (!post_urn) throw new Error("LinkedIn: informe post_urn (URN do post) para responder o comentário.");
+    result = await (deps.linkedin || new LinkedInClient()).replyComment(avatar, String(post_urn), text, { actor: av.linkedin?.author_urn });
+  } else throw new Error(`platform inválida: ${platform} (use facebook, youtube, instagram, threads, x ou linkedin)`);
+  const bucket = { facebook: "facebook_comments", youtube: "youtube_comments", instagram: "instagram_comments", threads: "threads_replies", x: "x_mentions", linkedin: "linkedin_comments" }[platform];
   const processed = loadProcessed();
   processed[bucket][String(id)] = { at: new Date().toISOString(), avatar, action: "manual_reply" };
   saveProcessed(processed);
@@ -380,12 +407,22 @@ export async function replyCommentManual({ avatar, platform, id, text }, { meta,
 }
 
 /** Envia DM manual pela Página e marca escalações de DM pendentes desse destinatário como respondidas. */
-export async function sendDmManual({ avatar, recipient, text }, { meta } = {}) {
+export async function sendDmManual({ avatar, recipient, text, platform = "facebook" }, deps = {}) {
+  const { meta } = deps;
   if (!avatar || !recipient || !text) throw new Error("Informe avatar, recipient (PSID) e text.");
   const av = loadAccounts().avatars[avatar];
   if (!av) throw new Error(`Avatar "${avatar}" não está em accounts.json.`);
-  if (!av.facebook?.page_id) throw new Error(`Avatar "${avatar}" sem facebook.page_id.`);
-  const result = await (meta || new MetaClient()).sendPageDm(String(av.facebook.page_id), String(recipient), text);
-  const marked = markEscalationsReplied((r) => r.avatar === avatar && r.platform === "facebook" && r.kind === "dm" && String(r.author_id) === String(recipient), { replied_via: "send-dm" });
-  return { ok: true, avatar, recipient: String(recipient), message_id: result?.message_id || null, escalations_marked_replied: marked };
+  let result;
+  if (!platform || platform === "facebook") {
+    if (!av.facebook?.page_id) throw new Error(`Avatar "${avatar}" sem facebook.page_id.`);
+    result = await (meta || new MetaClient()).sendPageDm(String(av.facebook.page_id), String(recipient), text);
+    platform = "facebook";
+  } else if (platform === "instagram") {
+    if (!av.instagram?.ig_user_id) throw new Error(`Avatar "${avatar}" sem instagram.ig_user_id.`);
+    result = await (deps.instagram || new InstagramClient({ meta: meta || new MetaClient(), pageId: av.facebook?.page_id || null })).sendDm(String(av.instagram.ig_user_id), String(recipient), text);
+  } else if (platform === "x") {
+    result = await (deps.x || new XClient()).sendDm(avatar, String(recipient), text);
+  } else throw new Error(`platform inválida para DM: ${platform} (use facebook, instagram ou x)`);
+  const marked = markEscalationsReplied((r) => r.avatar === avatar && r.platform === platform && r.kind === "dm" && String(r.author_id) === String(recipient), { replied_via: "send-dm" });
+  return { ok: true, avatar, ...(platform !== "facebook" ? { platform } : {}), recipient: String(recipient), message_id: result?.message_id || result?.data?.dm_event_id || null, escalations_marked_replied: marked };
 }

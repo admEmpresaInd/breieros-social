@@ -318,3 +318,71 @@ Os testes usam dados fictícios e APIs simuladas, sem precisar de credenciais.
 ## 📄 Licença
 
 Distribuído sob a licença [MIT](LICENSE).
+## 🌍 Versão 0.3 — 7 redes + onboarding de contas
+
+| Rede | Publicar | Comentários | DMs | Autorização |
+|---|---|---|---|---|
+| Facebook | Reel, vídeo no Feed (`--type feed`), foto (`--type photo`), texto/link (`--type text`) | ✅ worker | ✅ Messenger | System User Token |
+| Instagram | Reel, imagem no feed, vídeo, carrossel (via `--media-url` pública) | ✅ worker | ✅ worker | Page Token da Página vinculada (`instagram.ig_user_id`) |
+| YouTube | Short | ✅ worker | — | `auth-channel <avatar>` |
+| TikTok | vídeo (upload em chunks ou `PULL_FROM_URL`) | ❌ API oficial pública não expõe | ❌ | `auth-tiktok <avatar>` |
+| LinkedIn | texto, imagem, vídeo | ✅ worker (posts publicados pelo motor ou `linkedin.post_urns`) | ❌ API restrita | `auth-linkedin <avatar>` |
+| X | texto, imagem, vídeo | ✅ menções/respostas | ✅ worker | `auth-x <avatar>` (OAuth 2.0 PKCE) |
+| Threads | texto, imagem, vídeo, carrossel | ✅ respostas | ❌ API não expõe DMs | `auth-threads <avatar>` (token de 60 dias, renovado) |
+
+> ⚠️ **TikTok:** comentários e DMs são restritos na API oficial (só parceiros aprovados). O worker ignora o TikTok.
+
+### Publicar
+```bat
+node src/cli.js publish --avatar <slug> --video video.mp4 --targets facebook,youtube
+node src/cli.js publish --avatar <slug> --video video.mp4 --targets facebook --type feed
+node src/cli.js publish --avatar <slug> --targets facebook --type text --text "Olá" --link https://exemplo.com
+node src/cli.js publish --avatar <slug> --targets instagram --type reel --media-url https://cdn.exemplo.com/video.mp4
+node src/cli.js publish --avatar <slug> --targets instagram,threads --type carousel --media-urls https://cdn.exemplo.com/1.jpg,https://cdn.exemplo.com/2.jpg --description "Legenda"
+node src/cli.js publish --avatar <slug> --video video.mp4 --targets tiktok,linkedin,x --dry-run
+node src/cli.js networks-status
+```
+Sem `--targets`, continua publicando só em Facebook (Reel) + YouTube, como antes. Instagram e Threads exigem URL pública da mídia (`--media-url`).
+
+### Autorizar redes novas
+Cada comando abre o navegador e salva o token em `tokens/<avatar>.<rede>.json` (nunca versionar):
+```bat
+node src/cli.js auth-tiktok <avatar>
+node src/cli.js auth-linkedin <avatar>
+node src/cli.js auth-x <avatar>
+node src/cli.js auth-threads <avatar>
+```
+As credenciais dos apps ficam no `.env.local` (veja `.env.local.example`). Cadastre nos apps a redirect URI `http://127.0.0.1:<porta>/callback` (ou fixe com `*_REDIRECT_URI` + `--port`).
+
+### Worker
+`node src/cli.js worker --once` também varre Instagram (comentários + DMs), LinkedIn (comentários), X (menções + DMs) e Threads (respostas), **somente** quando o avatar tem o ID/token daquela rede. Redes não configuradas são ignoradas em silêncio (0 erros).
+`reply-comment --platform instagram|threads|x|linkedin` e `send-dm --platform instagram|x` respondem manualmente.
+
+### Onboarding de novos avatares
+`perfil.json`:
+```json
+{
+  "slug": "novo-avatar",
+  "name": "Novo Avatar",
+  "handle": "novo.avatar",
+  "bio": "...",
+  "language": "pt-BR",
+  "market": "BR",
+  "niche": "...",
+  "email": "novo@example.com",
+  "avatar_image": "./novo.png",
+  "networks": ["facebook", "instagram", "youtube", "tiktok", "linkedin", "x", "threads"],
+  "auto_reply": { "enabled": false, "comment_rules": [], "dm_rules": [], "fallback": "escalate_to_bot" }
+}
+```
+```bat
+node src/cli.js onboard --input perfil.json
+node src/cli.js onboard --status novo-avatar
+node src/cli.js onboard --set-step novo-avatar tiktok needs_human_input --reason "código SMS"
+node src/cli.js onboard --resume novo-avatar
+node src/cli.js onboard --set-step novo-avatar facebook connected --id <page_id>
+```
+O avatar é criado/atualizado em `accounts.json` sem apagar os existentes (backup em `accounts.json.bak-onboard`). O plano fica em `state/onboarding/<slug>.json`, com checklist por rede, comando OAuth pronto e status `pending` / `needs_human_input` / `connected`. Campos com cara de senha/token no JSON de entrada são descartados.
+HTTP: `POST /onboard` (perfil, ou `{ "action": "status" | "resume" | "set-step", "slug": "..." }`), `GET /onboard`, `GET /onboard/<slug>`.
+
+> Criar contas nas plataformas continua exigindo uma pessoa quando aparece captcha, código SMS/2FA ou confirmação de e-mail: o orquestrador organiza o checklist, pausa em `needs_human_input` e retoma depois.
